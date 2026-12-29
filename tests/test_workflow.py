@@ -51,7 +51,8 @@ class WorkflowTest(unittest.TestCase):
         first = self.tree()
         self.assertEqual(len(list((self.project / ".claude/agents").glob("*.md"))), 13)
         self.assertTrue(os.access(self.project / "scripts/new-task.sh", os.X_OK))
-        self.assertIn("0.1.0", (self.project / LOCK).read_text())
+        self.assertEqual(json.loads((self.project / LOCK).read_text())["version"],
+                         (self.source / "VERSION").read_text().strip())
         self.assertIn("agent_tasks/**/audit/", (self.project / ".gitignore").read_text())
         self.assertEqual((self.project / PROJECT_CONTEXT).read_bytes(),
                          (self.source / "templates" / PROJECT_CONTEXT).read_bytes())
@@ -154,7 +155,9 @@ class WorkflowTest(unittest.TestCase):
         self.run_deploy()
         self.write("CLAUDE.md", "# customized")
         (self.source / PLANNER).write_text("updated planner")
-        (self.source / "VERSION").write_text("0.2.0\n")
+        initial_version = (self.source / "VERSION").read_text().strip()
+        next_version = f"{int(initial_version.split('.')[0]) + 1}.0.0"
+        (self.source / "VERSION").write_text(next_version + "\n")
         manifest = self.source / "managed-files.json"
         entries = json.loads(manifest.read_text())
         removed = ".claude/agents/document-writer.md"
@@ -167,7 +170,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual((self.project / PLANNER).read_text(), "updated planner")
         self.assertEqual((self.project / "CLAUDE.md").read_text(), "# customized\n\n" + PROJECT_IMPORT + "\n")
         self.assertFalse((self.project / removed).exists())
-        self.assertEqual(json.loads((self.project / LOCK).read_text())["version"], "0.2.0")
+        self.assertEqual(json.loads((self.project / LOCK).read_text())["version"], next_version)
 
     def test_update_conflict_no_partial_changes(self):
         self.run_deploy()
