@@ -17,6 +17,8 @@ from typing import Any
 SOURCE = Path(__file__).resolve().parent.parent
 LOCK = ".agent-dev-workflow.lock.json"
 SETTINGS = ".claude/settings.json"
+PROJECT_CONTEXT = "CLAUDE_PROJECT.md"
+PROJECT_IMPORT = "@CLAUDE_PROJECT.md"
 IGNORE = (
     ".claude/audit/",
     "agent_tasks/**/audit/",
@@ -101,6 +103,7 @@ class Change:
     path: Path
     content: bytes | None
     permissions: int = 0o644
+    create_only: bool = False
 
     def apply(self) -> None:
         if self.content is None:
@@ -113,7 +116,12 @@ class Change:
             with os.fdopen(fd, "wb") as f:
                 f.write(self.content)
             os.chmod(tmp, self.permissions)
-            os.replace(tmp, self.path)
+            if self.create_only:
+                # Atomic creation: if the project creates the file after preflight,
+                # do not replace it. The existing file always wins.
+                os.link(tmp, self.path)
+            else:
+                os.replace(tmp, self.path)
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
@@ -168,6 +176,39 @@ def merge_settings(data: bytes | None, old_hooks: dict, new_hooks: dict) -> byte
     elif "hooks" in settings:
         settings.pop("hooks")
     return data if data is not None and before == json_bytes(settings) else json_bytes(settings)
+
+
+def ensure_project_import(data: bytes) -> bytes:
+    """Preserve existing bytes and add an active import only if missing."""
+    # Imports in fenced blocks, inline code and HTML comments are examples,
+    # not active project instructions.
+    text = data.decode("utf-8-sig")
+    prose = []
+    fence = None
+    for line in text.splitlines():
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence is not None:
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+                fence = None
+            continue
+        if marker:
+            fence = marker[1]
+        else:
+            prose.append(line)
+
+    visible = "\n".join(prose)
+    # Remove comments and literal inline code before detecting the import.
+    visible = re.sub(r"<!--.*?(?:-->|$)", "", visible, flags=re.DOTALL)
+    visible = re.sub(r"(?P<ticks>`+).*?(?P=ticks)", "", visible, flags=re.DOTALL)
+    if re.search(r"(?<![\w@\\])@(?:\./)?CLAUDE_PROJECT\.md(?=\s|$)", visible):
+        return data
+    if fence is not None or "<!--" in re.sub(r"<!--.*?-->", "", "\n".join(prose), flags=re.DOTALL):
+        raise DeployError("CLAUDE.md contains an unclosed code fence or comment; add the import manually first")
+
+    newline = b"\r\n" if b"\r\n" in data else b"\n"
+    # Keep all original bytes, including any CRLF or trailing whitespace.
+    separator = b"" if not data else newline if data.endswith(b"\n") else newline * 2
+    return data + separator + PROJECT_IMPORT.encode() + newline
 
 
 def plan(source: Path, target: Path, action: str) -> tuple[list[Change], str]:
@@ -237,11 +278,18 @@ def plan(source: Path, target: Path, action: str) -> tuple[list[Change], str]:
         queue(changes, ignore_path, new_ignore)
 
     claude_path = checked_path(target, "CLAUDE.md")
-    if not claude_path.exists():
-        queue(changes, claude_path, (source / "templates/CLAUDE.md").read_bytes())
+    existing_claude = read(claude_path)
+    if existing_claude is None:
+        changes.append(Change(claude_path, (source / "templates/CLAUDE.md").read_bytes(), create_only=True))
+    else:
+        queue(changes, claude_path, ensure_project_import(existing_claude))
 
-    # Commit alongside managed files. CLAUDE.md, .gitignore and unrelated settings
-    # are deliberately not owned by the lock.
+    project_context = checked_path(target, PROJECT_CONTEXT)
+    if not project_context.exists():
+        changes.append(Change(project_context, (source / "templates" / PROJECT_CONTEXT).read_bytes(), create_only=True))
+
+    # Commit alongside managed files. CLAUDE.md, CLAUDE_PROJECT.md, .gitignore
+    # and unrelated settings are deliberately not owned by the lock.
     new_lock = {"schema": 1, "version": version, "files": new_files, "hooks": new_hooks}
     queue(changes, lock_path, json_bytes(new_lock))
     return changes, version

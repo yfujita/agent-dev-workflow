@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCK = ".agent-dev-workflow.lock.json"
 SETTINGS = ".claude/settings.json"
 PLANNER = ".claude/agents/planner.md"
+PROJECT_CONTEXT = "CLAUDE_PROJECT.md"
+PROJECT_IMPORT = "@CLAUDE_PROJECT.md"
 
 
 class WorkflowTest(unittest.TestCase):
@@ -51,6 +53,10 @@ class WorkflowTest(unittest.TestCase):
         self.assertTrue(os.access(self.project / "scripts/new-task.sh", os.X_OK))
         self.assertIn("0.1.0", (self.project / LOCK).read_text())
         self.assertIn("agent_tasks/**/audit/", (self.project / ".gitignore").read_text())
+        self.assertEqual((self.project / PROJECT_CONTEXT).read_bytes(),
+                         (self.source / "templates" / PROJECT_CONTEXT).read_bytes())
+        self.assertIn(PROJECT_IMPORT, (self.project / "CLAUDE.md").read_text().splitlines())
+        self.assertNotIn(PROJECT_CONTEXT, json.loads((self.project / LOCK).read_text())["files"])
         self.assertIn("Already up to date", self.run_deploy().stdout)
         self.assertEqual(self.tree(), first)
 
@@ -68,10 +74,74 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(merged["permissions"], local_settings["permissions"])
         self.assertEqual(merged["model"], "sonnet")
         self.assertIn(local_hook, merged["hooks"]["PostToolUse"])
-        self.assertEqual((self.project / "CLAUDE.md").read_text(), "My project\n")
+        self.assertEqual((self.project / "CLAUDE.md").read_text(), "My project\n\n" + PROJECT_IMPORT + "\n")
         self.assertTrue((self.project / ".gitignore").read_text().startswith("dist/\n"))
         self.assertEqual((self.project / ".claude/rules/project.md").read_text(), "Local rules")
         self.assertEqual((self.project / "agent_tasks/local/STATUS.md").read_text(), "Local task")
+
+    def test_project_context_never_overwritten(self):
+        self.write(PROJECT_CONTEXT, "# local project information\n")
+        context = self.project / PROJECT_CONTEXT
+        before = context.read_bytes()
+        mtime = context.stat().st_mtime_ns
+        self.run_deploy()
+        self.assertEqual(context.read_bytes(), before)
+        (self.source / "templates" / PROJECT_CONTEXT).write_text("# Changed template")
+        self.run_deploy("update")
+        self.assertEqual(context.read_bytes(), before)
+        self.assertEqual(context.stat().st_mtime_ns, mtime)
+        self.assertIn(PROJECT_IMPORT, (self.project / "CLAUDE.md").read_text().splitlines())
+
+    def test_empty_project_context_preserved(self):
+        self.write(PROJECT_CONTEXT, "")
+        self.run_deploy()
+        self.assertEqual((self.project / PROJECT_CONTEXT).read_bytes(), b"")
+
+    def test_existing_import_variants_preserved(self):
+        for content in ("@CLAUDE_PROJECT.md\n", "See @./CLAUDE_PROJECT.md for details.\n"):
+            with self.subTest(content=content):
+                self.write("CLAUDE.md", content)
+                self.run_deploy()
+                self.assertEqual((self.project / "CLAUDE.md").read_text(), content)
+
+    def test_literal_import_examples_not_treated_as_import(self):
+        content = "# project\n\n`@CLAUDE_PROJECT.md`\n\n```md\n@CLAUDE_PROJECT.md\n```\n<!-- @CLAUDE_PROJECT.md -->\n"
+        self.write("CLAUDE.md", content)
+        self.run_deploy()
+        expected = content + "\n" + PROJECT_IMPORT + "\n"
+        self.assertEqual((self.project / "CLAUDE.md").read_text(), expected)
+        self.run_deploy("update")
+        self.assertEqual((self.project / "CLAUDE.md").read_text(), expected)
+
+    def test_legacy_install_update_creates_context_and_adds_import(self):
+        self.run_deploy()
+        (self.project / PROJECT_CONTEXT).unlink()
+        path = self.project / "CLAUDE.md"
+        existing = "# existing project instructions\r\nLast line".encode()
+        path.write_bytes(existing)
+        before = self.tree()
+        self.run_deploy("update", "--dry-run")
+        self.assertEqual(self.tree(), before)
+        self.run_deploy("update")
+        self.assertEqual(path.read_bytes(), existing + b"\r\n\r\n@CLAUDE_PROJECT.md\r\n")
+        self.assertEqual((self.project / PROJECT_CONTEXT).read_bytes(),
+                         (self.source / "templates" / PROJECT_CONTEXT).read_bytes())
+        self.run_deploy("update")
+        self.assertEqual(path.read_bytes().count(b"@CLAUDE_PROJECT.md"), 1)
+
+    def test_unclosed_fence_does_not_write(self):
+        self.write("CLAUDE.md", "```md\n@CLAUDE_PROJECT.md\n")
+        before = self.tree()
+        self.run_deploy(success=False)
+        self.assertEqual(self.tree(), before)
+
+    def test_context_symlink_does_not_write(self):
+        outside = Path(self.temp.name) / "outside.md"
+        outside.write_text("Keep this")
+        (self.project / PROJECT_CONTEXT).symlink_to(outside)
+        self.run_deploy(success=False)
+        self.assertEqual(outside.read_text(), "Keep this")
+        self.assertFalse((self.project / "CLAUDE.md").exists())
 
     def test_conflicting_install_does_not_write(self):
         self.write(PLANNER, "# local agent")
@@ -95,7 +165,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.tree(), before)
         self.run_deploy("update")
         self.assertEqual((self.project / PLANNER).read_text(), "updated planner")
-        self.assertEqual((self.project / "CLAUDE.md").read_text(), "# customized")
+        self.assertEqual((self.project / "CLAUDE.md").read_text(), "# customized\n\n" + PROJECT_IMPORT + "\n")
         self.assertFalse((self.project / removed).exists())
         self.assertEqual(json.loads((self.project / LOCK).read_text())["version"], "0.2.0")
 
