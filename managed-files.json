@@ -1,0 +1,21 @@
+[
+  ".claude/agents/code-implementer.md",
+  ".claude/agents/code-reviewer.md",
+  ".claude/agents/document-reviewer.md",
+  ".claude/agents/document-writer.md",
+  ".claude/agents/planner.md",
+  ".claude/agents/requirements-clarifier.md",
+  ".claude/agents/system-designer.md",
+  ".claude/agents/task-reviewer.md",
+  ".claude/agents/tech-advisor.md",
+  ".claude/agents/test-reviewer.md",
+  ".claude/agents/web-researcher.md",
+  ".claude/agents/web-ui-designer.md",
+  ".claude/agents/web-ui-reviewer.md",
+  ".claude/hooks/audit.py",
+  ".claude/rules/task-workflow.md",
+  ".claude/skills/human-readable-writing/SKILL.md",
+  ".claude/skills/human-readable-writing/examples.md",
+  "scripts/archive_task.sh",
+  "scripts/new-task.sh"
+]
